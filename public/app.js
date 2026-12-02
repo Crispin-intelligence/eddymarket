@@ -6,6 +6,11 @@
   const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } }, del: (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } } };
   const S = { keep: LS.get('eddy.keep') !== '0', locked: false, token: LS.get('eddy.tok') || SS.get('tok') || '', user: null, set: { store_name: 'Eddy’s Market', rate: 90000, tz: 'Asia/Beirut' }, view: 'sell',
     cart: [], cat: '', q: '', items: [], total: 0, cats: [], seq: 0, pay: null, itemQ: '', pinUser: null, pin: '' };
+  // Safe writer: if the person switched tabs while a request was in flight the target is gone; skip instead of throwing.
+  const W = (sel) => ({ set innerHTML(h) { const e = $(sel); if (e) e.innerHTML = h; }, set textContent(v) { const e = $(sel); if (e) e.textContent = v; } });
+  // Only grab focus where a hardware keyboard/scanner is likely; on phones it pops the keyboard and makes the layout jump.
+  const fine = () => !!(window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches);
+  const focusQ = (id = '#q') => { if (fine()) $(id)?.focus(); };
   const isOwner = () => S.user?.role === 'owner';
   const toLL = (c) => Math.round((c / 100) * S.set.rate / 1000) * 1000;
   const lineCents = (l) => Math.round(l.qty * l.price_cents);
@@ -29,7 +34,7 @@
     const d = document.createElement('div'); d.className = 'toast' + (err ? ' err' : ''); d.textContent = msg; d.setAttribute('role', 'status');
     document.body.appendChild(d); clearTimeout(toastTimer); toastTimer = setTimeout(() => d.remove(), 3200);
   }
-  const fail = (e) => { if (e.message !== 'auth') toast(t(e.message), true); };
+  const fail = (e) => { if (e.message === 'auth') return; if (e instanceof TypeError || e instanceof ReferenceError) { console.error(e); return; } toast(t(e.message), true); };
   function beep() {
     try {
       const c = beep.c || (beep.c = new (window.AudioContext || window.webkitAudioContext)()); const o = c.createOscillator(), g = c.createGain();
@@ -38,9 +43,9 @@
   }
   function modal(html, wide) {
     $('#modal').innerHTML = `<div class="modal-bg"><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${html}</div></div>`;
-    const f = $('#modal input:not([type=file]), #modal button.pri'); if (f) f.focus();
+    const f = fine() ? $('#modal input:not([type=file]), #modal button.pri') : null; if (f) f.focus();
   }
-  const closeModal = () => { $('#modal').innerHTML = ''; if (S.view === 'sell') $('#q')?.focus(); };
+  const closeModal = () => { $('#modal').innerHTML = ''; if (S.view === 'sell') focusQ(); };
   const dateFmt = (iso) => new Date(iso).toLocaleString(I.lang === 'ar' ? 'ar-LB-u-nu-latn' : 'en-GB', { timeZone: S.set.tz, dateStyle: 'medium', timeStyle: 'short' });
   const tagHtml = (cents, cls = '') => `<span class="tag ${cls}"><span class="num">${I.usd(cents)}</span></span>`;
   const IC = {
@@ -96,10 +101,11 @@
     $('#root').innerHTML = `<div id="app"><nav class="rail" aria-label="Main">
       <div class="brand"><span class="tag">E</span></div>
       ${nav.map(([v, ic]) => `<button data-act="nav" data-v="${v}" class="${S.view === v ? 'on' : ''}">${icon(ic)}<span>${t(v)}</span>${v === 'orders' ? `<i class="bdg" id="obdg" ${S.newOrders ? '' : 'hidden'}>${S.newOrders || ''}</i>` : ''}</button>`).join('')}
-      <a href="/kiosk" target="_blank" rel="noopener">${icon('kiosk')}<span>${t('kiosk')}</span></a>
+      <a href="/kiosk" target="_blank" rel="noopener" class="tool">${icon('kiosk')}<span>${t('kiosk')}</span></a>
       <span class="grow"></span>
-      <button data-act="lang">${icon('lang')}<span>${I.lang === 'ar' ? 'EN' : 'عربي'}</span></button>
-      <button data-act="logout">${icon('out')}<span>${t('logout')}</span></button></nav>
+      <button data-act="lang" class="tool">${icon('lang')}<span>${I.lang === 'ar' ? 'EN' : 'عربي'}</span></button>
+      <button data-act="logout" class="tool">${icon('out')}<span>${t('logout')}</span></button></nav>
+      <div class="mtools"><a href="/kiosk" target="_blank" rel="noopener" aria-label="${esc(t('kiosk'))}">${icon('kiosk')}</a><button data-act="lang" aria-label="Language">${icon('lang')}</button><button data-act="logout" aria-label="${esc(t('logout'))}">${icon('out')}</button></div>
       <main class="main" id="view"></main></div>`;
     renderView(); if (!S.orderSeen) pollOrders();
   }
@@ -121,10 +127,10 @@
       const f = JSON.parse(LS.get('eddy.first') || 'null'); if (f && f.items && !S.q && !S.cat) { S.items = f.items; S.total = f.total; drawTiles(); }
     } catch { /* ignore */ }
     api('/api/categories').then((c) => { S.cats = c; LS.set('eddy.cats', JSON.stringify(c)); drawChips(); }).catch(fail); loadCatalog();
-    $('#q').focus();
+    focusQ();
   }
   function drawChips() {
-    $('#chips').innerHTML = `<button class="chip ${S.cat ? '' : 'on'}" data-act="cat" data-c="">${t('all')}</button>` +
+    W('#chips').innerHTML = `<button class="chip ${S.cat ? '' : 'on'}" data-act="cat" data-c="">${t('all')}</button>` +
       S.cats.map((c) => `<button class="chip ${S.cat === c.category ? 'on' : ''}" data-act="cat" data-c="${esc(c.category)}">${I.catIcon(c.category)} ${esc(I.catName(c.category))}</button>`).join('');
   }
   async function loadCatalog(append) {
@@ -133,18 +139,24 @@
       const p = new URLSearchParams({ q: S.q, category: S.cat, limit: 60, offset: append ? S.items.length : 0 });
       const r = await api('/api/items?' + p);
       if (my !== S.seq) return;
-      S.total = r.total; S.items = append ? S.items.concat(r.items) : r.items; drawTiles();
+      const from = append ? S.items.length : 0; S.total = r.total; S.items = append ? S.items.concat(r.items) : r.items; drawTiles(from);
       if (!append && !S.q && !S.cat) LS.set('eddy.first', JSON.stringify({ items: r.items, total: r.total }));
     } catch (e) { fail(e); }
   }
   function pic(i) { return i.has_image ? `<img src="/img/${i.id}?v=${encodeURIComponent(i.v)}" alt="" loading="lazy">` : I.catIcon(i.category); }
-  function drawTiles() {
+  function tileHtml(i) {
+    const low = i.min_stock > 0 && i.stock > 0 && i.stock <= i.min_stock ? `<div class="low">${i.stock} ${t('low_label')}</div>` : '';
+    return `<button class="tile" data-act="add" data-id="${i.id}"><div class="pic">${pic(i)}</div><div class="nm">${esc(I.itemName(i))}</div>${low}<div class="pr"><span class="tag"><span class="num">${I.usd(i.price_cents)}</span>${i.unit === 'kg' ? `<small>/${t('kg')}</small>` : ''}</span></div></button>`;
+  }
+  // `from` > 0 means "load more": add only the new tiles so the grid and its images are not rebuilt (that caused flicker and scroll jumps).
+  function drawTiles(from = 0) {
     const el = $('#tiles'); if (!el) return;
-    el.innerHTML = S.items.length ? S.items.map((i) => {
-      const low = i.min_stock > 0 && i.stock > 0 && i.stock <= i.min_stock ? `<div class="low">${i.stock} ${t('low_label')}</div>` : '';
-      return `<button class="tile" data-act="add" data-id="${i.id}"><div class="pic">${pic(i)}</div><div class="nm">${esc(I.itemName(i))}</div>${low}<div class="pr"><span class="tag"><span class="num">${I.usd(i.price_cents)}</span>${i.unit === 'kg' ? `<small>/${t('kg')}</small>` : ''}</span></div></button>`;
-    }).join('') : `<div class="empty" style="grid-column:1/-1">${t('no_items')}</div>`;
-    $('#more').innerHTML = S.total > S.items.length ? `<button class="btn" data-act="more" style="margin-top:12px">${t('load_more')}</button>` : '';
+    const sig = I.lang + S.items.map((i) => `${i.id}:${i.price_cents}:${i.stock}:${i.v}`).join('|');
+    if (from === 0 && el.dataset.sig === sig && el.querySelector('.tile')) return; // cached list == fresh list: don't rebuild
+    el.dataset.sig = sig;
+    if (from > 0 && from < S.items.length && el.querySelector('.tile')) el.insertAdjacentHTML('beforeend', S.items.slice(from).map(tileHtml).join(''));
+    else el.innerHTML = S.items.length ? S.items.map(tileHtml).join('') : `<div class="empty" style="grid-column:1/-1">${t('no_items')}</div>`;
+    W('#more').innerHTML = S.total > S.items.length ? `<button class="btn" data-act="more" style="margin-top:12px">${t('load_more')}</button>` : '';
   }
   function addToCart(i, qty = 1) {
     const l = S.cart.find((x) => x.id === i.id);
@@ -161,7 +173,7 @@
       <div class="amt num">${I.usd(lineCents(l))}</div></div>`).join('') : `<div class="empty">${t('cart_empty')}</div>`;
     const c = cartCents();
     const cnt = S.cart.length; $('.receipt')?.classList.toggle('has', cnt > 0); if (!cnt) $('.receipt')?.classList.remove('open');
-    $('#cfoot').innerHTML = `<div class="totalrow" data-act="cartsheet"><span class="cnt" aria-hidden="true">${I.catIcon('__cart')}<b>${cnt}</b></span><span class="tl">${t('total')}</span>${tagHtml(c)}</div><div class="ll num" style="text-align:end">${I.ll(toLL(c))}</div>
+    W('#cfoot').innerHTML = `<div class="totalrow" data-act="cartsheet"><span class="cnt" aria-hidden="true">${I.catIcon('__cart')}<b>${cnt}</b></span><span class="tl">${t('total')}</span>${tagHtml(c)}</div><div class="ll num" style="text-align:end">${I.ll(toLL(c))}</div>
       <button class="btn pri big" data-act="pay" ${S.cart.length ? '' : 'disabled'}>${t('pay')}</button>`;
   }
   async function scanSubmit(v) {
@@ -169,10 +181,10 @@
     if (/^[\d٠-٩]{6,}$/.test(v)) {
       try {
         const i = await api('/api/items/barcode/' + encodeURIComponent(v.replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))));
-        addToCart(i); S.q = ''; $('#q').value = ''; loadCatalog(); return;
-      } catch (e) { if (e.code === 404) { toast(t('not_found'), true); $('#q').select(); } else fail(e); return; }
+        addToCart(i); S.q = ''; if ($('#q')) $('#q').value = ''; loadCatalog(); return;
+      } catch (e) { if (e.code === 404) { toast(t('not_found'), true); $('#q')?.select(); } else fail(e); return; }
     }
-    if (S.items.length === 1) { addToCart(S.items[0]); S.q = ''; $('#q').value = ''; loadCatalog(); }
+    if (S.items.length === 1) { addToCart(S.items[0]); S.q = ''; if ($('#q')) $('#q').value = ''; loadCatalog(); }
   }
 
   // ---------- payment + receipt ----------
@@ -240,7 +252,7 @@
     $('#view').innerHTML = `<div class="topbar"><h1>${t('items')}</h1><span class="muted" id="icount"></span><span class="sp"></span>
       ${isOwner() ? `<button class="btn" data-act="export">${t('export_csv')}</button><button class="btn" data-act="import">${t('import_csv')}</button><button class="btn pri" data-act="newitem">${t('add_item')}</button><input type="file" id="csv" accept=".csv,text/csv" class="hide">` : ''}</div>
       <div class="search" style="margin-bottom:14px"><input id="iq" type="search" placeholder="${esc(t('search_ph'))}" value="${esc(S.itemQ)}"></div><div id="itbl"></div>`;
-    loadItems(); $('#iq').focus();
+    loadItems(); focusQ('#iq');
   }
   async function loadItems(append) {
     const my = ++S.seq;
@@ -251,9 +263,9 @@
     } catch (e) { fail(e); }
   }
   function drawItems() {
-    $('#icount').textContent = t('items_count', { n: S.total.toLocaleString('en-US') });
-    if (!S.items.length) { $('#itbl').innerHTML = `<div class="empty">${t('no_items')}</div>`; return; }
-    $('#itbl').innerHTML = `<table class="tbl"><thead><tr><th></th><th>${t('name')}</th><th>${t('barcode')}</th><th>${t('category')}</th><th>${t('price')}</th>${isOwner() ? `<th>${t('cost_usd')}</th>` : ''}<th>${t('stock')}</th></tr></thead><tbody>
+    W('#icount').textContent = t('items_count', { n: S.total.toLocaleString('en-US') });
+    if (!S.items.length) { W('#itbl').innerHTML = `<div class="empty">${t('no_items')}</div>`; return; }
+    W('#itbl').innerHTML = `<table class="tbl"><thead><tr><th></th><th>${t('name')}</th><th>${t('barcode')}</th><th>${t('category')}</th><th>${t('price')}</th>${isOwner() ? `<th>${t('cost_usd')}</th>` : ''}<th>${t('stock')}</th></tr></thead><tbody>
       ${S.items.map((i) => `<tr class="${isOwner() ? 'click' : ''}" data-act="${isOwner() ? 'edit' : ''}" data-id="${i.id}"><td><span class="thumb">${pic(i)}</span></td><td><b>${esc(i.name)}</b><div class="muted">${esc(i.name_ar)}</div></td><td class="num bc">${esc(i.barcode)}</td>
       <td class="cat">${esc(I.catName(i.category))}</td><td class="pc"><span class="num">${I.usd(i.price_cents)}</span><div class="muted num">${I.ll(i.price_ll)}</div></td>${isOwner() ? `<td class="num cost">${I.usd(i.cost_cents)}</td>` : ''}
       <td class="stk">${i.stock < 0 ? `<span class="pill bad num">${i.stock}</span>` : i.min_stock > 0 && i.stock <= i.min_stock ? `<span class="pill warn num">${i.stock}</span>` : `<span class="num">${i.stock}</span>`} ${i.unit === 'kg' ? t('kg') : ''}</td></tr>`).join('')}</tbody></table>
@@ -323,7 +335,7 @@
     $('#view').innerHTML = `<div class="topbar"><h1>${t('sales')}</h1></div><div id="stbl"></div>`;
     try {
       const rows = await api('/api/sales');
-      $('#stbl').innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>#</th><th>${t('time')}</th><th>${t('cashier')}</th><th>${t('paid_by')}</th><th>${t('total')}</th><th>${t('status')}</th></tr></thead><tbody>
+      W('#stbl').innerHTML = rows.length ? `<table class="tbl"><thead><tr><th>#</th><th>${t('time')}</th><th>${t('cashier')}</th><th>${t('paid_by')}</th><th>${t('total')}</th><th>${t('status')}</th></tr></thead><tbody>
         ${rows.map((s) => `<tr class="click" data-act="sale" data-id="${s.id}"><td class="num">${s.id}</td><td>${dateFmt(s.created_at)}</td><td>${esc(s.user_name)}</td><td>${s.method === 'card' ? t('card') : t('cash') + ' ' + s.currency}</td>
         <td><b class="num">${I.usd(s.total_cents)}</b><div class="muted num">${I.ll(s.total_ll)}</div></td><td>${s.status === 'void' ? `<span class="pill bad">${t('voided')}</span>` : ''}</td></tr>`).join('')}</tbody></table>` : `<div class="empty">${t('no_sales')}</div>`;
     } catch (e) { fail(e); }
@@ -342,6 +354,7 @@
   }
   function drawOrders(rows) {
     const el = $('#ords'); if (!el) return;
+    const sig = JSON.stringify(rows) + I.lang; if (el.dataset.sig === sig) { S.orders = rows; return; } el.dataset.sig = sig;
     const when = (o) => dateFmt(o.created_at), ar = I.lang === 'ar';
     const msg = (o) => ar ? `مرحباً ${o.name}، طلبك ${o.code} من ${S.set.store_name} ${o.status === 'ready' ? 'جاهز' : o.status === 'accepted' ? 'تم قبوله' : o.status === 'rejected' ? 'للأسف غير متوفر حالياً' : 'وصلنا'}.` : `Hello ${o.name}, your order ${o.code} at ${S.set.store_name} is ${o.status === 'ready' ? 'ready' : o.status === 'accepted' ? 'accepted' : o.status === 'rejected' ? 'sadly not available right now' : 'received'}.`;
     el.innerHTML = rows.length ? rows.map((o) => `<article class="ord ${o.status}"><header><b>${o.code}</b><span class="pill ${o.status === 'new' ? 'bad' : ''}">${t('o_' + o.status)}</span><span class="pill ${o.pay_status === 'paid' ? '' : 'bad'}">${t('pay_' + o.pay_method)} · ${t(o.pay_status === 'paid' ? 'paid' : 'unpaid')}</span><span class="grow"></span><span class="muted">${when(o)}</span></header>
@@ -366,11 +379,11 @@
     try {
       const d = await api('/api/dashboard'), max = Math.max(1, ...d.days.map((x) => x.total_cents)), topMax = Math.max(1, ...d.top_week.map((x) => x.revenue_cents));
       const wd = (k) => new Date(k + 'T12:00:00Z').toLocaleDateString(I.lang === 'ar' ? 'ar-LB' : 'en-GB', { weekday: 'short', timeZone: 'UTC' });
-      $('#dash').innerHTML = `${d.negative_stock ? `<div class="note">${d.negative_stock} ${t('neg_stock')}</div>` : ''}
+      W('#dash').innerHTML = `${d.negative_stock ? `<div class="note">${d.negative_stock} ${t('neg_stock')}</div>` : ''}
         <div class="kpis"><div class="kpi hero"><span class="k">${t('today')}</span>${tagHtml(d.today.total_cents)}<span class="num" style="color:#b5d3c3">${I.ll(d.today.total_ll)}</span></div>
         <div class="kpi"><span class="k">${t('receipts')}</span><span class="v num">${d.today.count}</span></div><div class="kpi"><span class="k">${t('avg_basket')}</span><span class="v num">${I.usd(d.today.avg_cents)}</span></div>
         <div class="kpi"><span class="k">${t('est_profit')}</span><span class="v num">${I.usd(d.today.profit_cents)}</span></div></div>
-        <div class="two"><div class="card"><h2>${t('last7')}</h2><div class="bars">${d.days.map((x, n) => `<div class="bar ${n === 6 ? 'today' : ''}"><b class="num">${x.total_cents ? Math.round(x.total_cents / 100) : ''}</b><i style="height:${Math.round(x.total_cents / max * 140)}px"></i><span>${wd(x.day)}</span></div>`).join('')}</div></div>
+        <div class="two"><div class="card"><h2>${t('last7')}</h2><div class="bars${d.days.some((x) => x.total_cents) ? '' : ' flat'}">${d.days.map((x, n) => `<div class="bar ${n === 6 ? 'today' : ''}"><b class="num">${x.total_cents ? Math.round(x.total_cents / 100) : ''}</b><i style="height:calc(var(--bh, 140px) * ${(x.total_cents / max).toFixed(4)})"></i><span>${wd(x.day)}</span></div>`).join('')}</div></div>
         <div class="card"><h2>${t('top_sellers')}</h2><div class="rank">${d.top_week.length ? d.top_week.map((x) => `<div class="rw"><div class="top"><span>${esc(x.name)}</span><span class="num">${I.usd(x.revenue_cents)}</span></div><div class="meter"><i style="width:${Math.round(x.revenue_cents / topMax * 100)}%"></i></div></div>`).join('') : `<div class="muted">${t('no_sales')}</div>`}</div></div></div>
         <div class="card"><h2>${t('low_stock')}</h2>${d.low.length ? `<table class="tbl"><tbody>${d.low.map((x) => `<tr><td>${esc(I.itemName(x))}</td><td style="text-align:end"><span class="pill warn num">${x.stock}</span> <span class="muted">/ ${x.min_stock}</span></td></tr>`).join('')}</tbody></table>` : `<div class="muted">${t('nothing_low')}</div>`}</div>`;
     } catch (e) { fail(e); }
@@ -396,7 +409,7 @@
   async function drawPhotos() {
     const el = $('#phcfg'); if (!el || S.view !== 'settings') return;
     try {
-      const p = await api('/api/admin/photos'), tot = p.with_photo + p.missing, pct = tot ? Math.round(p.with_photo / tot * 100) : 0;
+      const p = await api('/api/admin/photos'); if (!el.isConnected) return; const tot = p.with_photo + p.missing, pct = tot ? Math.round(p.with_photo / tot * 100) : 0;
       el.innerHTML = `<div class="muted" style="margin-bottom:8px">${t('photos_info')}</div><div style="height:10px;border-radius:6px;background:#e3e6f2;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--cedar-2,#3a4aa8)"></div></div>
         <p style="margin:8px 0"><b class="num">${p.with_photo}</b> / <span class="num">${tot}</span> ${t('photos_have')}${p.running ? ` · <span class="pill">${t('photos_running')} ${p.done}/${p.total}</span>` : ''}</p>${p.error ? `<p class="muted">${esc(p.error)}</p>` : ''}
         <label style="display:flex;gap:10px;align-items:center;margin:8px 0"><input type="checkbox" id="phauto" style="width:auto;min-height:0" ${S.set.photo_auto ? 'checked' : ''}> ${t('photos_auto')}</label>
@@ -410,7 +423,7 @@
   }
   function drawShopCfg() {
     const link = location.origin + '/shop';
-    $('#shopcfg').innerHTML = `<form id="shform" style="display:grid;gap:10px"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="on" style="width:auto;min-height:0" ${S.set.shop_on ? 'checked' : ''}> ${t('shop_on')}</label>
+    W('#shopcfg').innerHTML = `<form id="shform" style="display:grid;gap:10px"><label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="on" style="width:auto;min-height:0" ${S.set.shop_on ? 'checked' : ''}> ${t('shop_on')}</label>
       <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="spin" style="width:auto;min-height:0" ${S.set.shop_spin ? 'checked' : ''}> ${t('shop_spin')}</label>
       <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="card" style="width:auto;min-height:0" ${S.set.shop_card ? 'checked' : ''}> ${t('shop_card_pos')}</label>
       <label class="f">${t('shop_whish')}<input name="whish" inputmode="tel" placeholder="03 123 456" value="${esc(S.set.shop_whish)}"></label>
@@ -420,8 +433,8 @@
   }
   async function drawPrinter() {
     try {
-      const c = await api('/api/admin/printer'); const opt = (v, l) => `<option value="${v}" ${c.mode === v ? 'selected' : ''}>${l}</option>`;
-      $('#prn').innerHTML = `<form id="pnform" data-mode="${esc(c.mode)}" style="display:grid;gap:10px"><label class="f">${t('print_how')}<select name="mode" id="pmode">${opt('browser', t('pm_browser'))}${opt('lan', t('pm_lan'))}${opt('share', t('pm_share'))}${opt('cups', t('pm_cups'))}</select></label>
+      const c = await api('/api/admin/printer'); if (!$('#prn')) return; const opt = (v, l) => `<option value="${v}" ${c.mode === v ? 'selected' : ''}>${l}</option>`;
+      W('#prn').innerHTML = `<form id="pnform" data-mode="${esc(c.mode)}" style="display:grid;gap:10px"><label class="f">${t('print_how')}<select name="mode" id="pmode">${opt('browser', t('pm_browser'))}${opt('lan', t('pm_lan'))}${opt('share', t('pm_share'))}${opt('cups', t('pm_cups'))}</select></label>
         <div class="grid2" id="plan"><label class="f">${t('printer_ip')}<input name="host" value="${esc(c.host)}" placeholder="192.168.1.50" inputmode="decimal"></label><label class="f">${t('printer_port')}<input name="port" value="${esc(c.port)}" inputmode="numeric"></label></div>
         <label class="f" id="pshare">${t('printer_name')}<input name="share" value="${esc(c.share)}" placeholder="ZY908"></label>
         <label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="auto" style="width:auto;min-height:0" ${c.auto === '1' ? 'checked' : ''}> ${t('print_auto')}</label>
@@ -434,13 +447,13 @@
   async function drawBackups() {
     try {
       const l = await api('/api/admin/backups'); const kb = (n) => (n / 1048576 >= 1 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-      $('#bk').innerHTML = l.length ? `<table class="tbl"><tbody>${l.slice(0, 5).map((b) => `<tr><td>${dateFmt(b.at)}<div class="muted num">${kb(b.size)}</div></td><td style="text-align:end"><button class="btn sm" data-act="bkdl" data-n="${esc(b.name)}">${t('download')}</button></td></tr>`).join('')}</tbody></table>` : `<div class="muted">${t('no_backups')}</div>`;
+      W('#bk').innerHTML = l.length ? `<table class="tbl"><tbody>${l.slice(0, 5).map((b) => `<tr><td>${dateFmt(b.at)}<div class="muted num">${kb(b.size)}</div></td><td style="text-align:end"><button class="btn sm" data-act="bkdl" data-n="${esc(b.name)}">${t('download')}</button></td></tr>`).join('')}</tbody></table>` : `<div class="muted">${t('no_backups')}</div>`;
     } catch (e) { fail(e); }
   }
   async function drawTeam() {
     try {
       const us = await api('/api/admin/users');
-      $('#team').innerHTML = `<table class="tbl"><tbody>${us.map((u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${u.role === 'owner' ? t('owner') : t('cashier_role')}${u.active ? '' : ' · ✕'}</div></td>
+      W('#team').innerHTML = `<table class="tbl"><tbody>${us.map((u) => `<tr><td><b>${esc(u.name)}</b><div class="muted">${u.role === 'owner' ? t('owner') : t('cashier_role')}${u.active ? '' : ' · ✕'}</div></td>
         <td style="text-align:end;white-space:nowrap"><button class="btn sm" data-act="setpin" data-id="${u.id}" data-name="${esc(u.name)}">${t('set_pin')}</button> ${u.id === S.user.id ? '' : `<button class="btn sm" data-act="toggleuser" data-id="${u.id}" data-on="${u.active ? 0 : 1}">${u.active ? t('deactivate') : t('activate')}</button>`}</td></tr>`).join('')}</tbody></table>`;
     } catch (e) { fail(e); }
   }
@@ -455,8 +468,8 @@
     pinok: submitPin,
     nav(b) { S.view = b.dataset.v; S.q = ''; S.items = []; renderShell(); },
     logout() { api('/api/logout', { method: 'POST' }).catch(() => {}); signedOut(); },
-    cat(b) { S.cat = b.dataset.c; drawChips(); loadCatalog(); $('#q').focus(); },
-    add(b) { const i = S.items.find((x) => x.id === +b.dataset.id); if (i) addToCart(i); $('#q')?.focus(); },
+    cat(b) { S.cat = b.dataset.c; drawChips(); loadCatalog(); focusQ(); },
+    add(b) { const i = S.items.find((x) => x.id === +b.dataset.id); if (i) addToCart(i); focusQ(); },
     more() { loadCatalog(true); }, moreitems() { loadItems(true); },
     inc(b) { S.cart[+b.dataset.n].qty = Math.round((S.cart[+b.dataset.n].qty + 1) * 1000) / 1000; drawCart(); },
     dec(b) { const l = S.cart[+b.dataset.n]; l.qty = Math.round((l.qty - 1) * 1000) / 1000; if (l.qty <= 0) S.cart.splice(+b.dataset.n, 1); drawCart(); },
@@ -466,7 +479,7 @@
       try { const r = await fetch('/api/admin/backups/' + encodeURIComponent(b.dataset.n), { headers: { Authorization: 'Bearer ' + S.token } }); if (!r.ok) throw new Error(t('error')); const u = URL.createObjectURL(await r.blob()); const x = document.createElement('a'); x.href = u; x.download = b.dataset.n; x.click(); setTimeout(() => URL.revokeObjectURL(u), 4000); } catch (e) { fail(e); }
     },
     cartsheet() { $('.receipt')?.classList.toggle('open'); },
-    clear() { S.cart = []; drawCart(); $('#q')?.focus(); },
+    clear() { S.cart = []; drawCart(); focusQ(); },
     pay: openPay, closem: closeModal, done: finishSale, print() { printReceipt(S.lastSale); }, opendrawer() { api('/api/drawer', { method: 'POST' }).then(() => toast(t('drawer_opened'))).catch((e) => toast(e.message, true)); },
     async testprint() { const s = { id: 0, created_at: new Date().toISOString(), user_name: S.user.name, status: 'ok', items: [{ name: 'Test item', qty: 2, price_cents: 150 }, { name: 'صنف تجريبي', qty: 1, price_cents: 99 }], total_cents: 399, total_ll: 360000, method: 'cash', currency: 'USD', tendered: 5, change_cents: 101, rate: S.set.rate }; await printReceipt(s); toast(t('test_sent')); },
     async saveshop() { const f = $('#shform'); try { S.set = await api('/api/settings', { method: 'PUT', body: { shop_on: f.on.checked, shop_spin: f.spin.checked, shop_wa: f.wa.value, shop_card: f.card.checked, shop_whish: f.whish.value } }); toast(t('saved')); drawShopCfg(); } catch (e) { fail(e); } },
@@ -477,7 +490,7 @@
         const r = await api('/api/admin/photos/found?offset=' + off), tiles = r.items.map((i) => `<div class="pr" data-pid="${i.id}" style="position:relative"><img src="/img/${i.id}?v=${encodeURIComponent(i.v)}" alt="" style="width:100%;aspect-ratio:1;object-fit:contain;background:#f6f7fc;border-radius:12px"><button type="button" data-act="photoreject" data-id="${i.id}" aria-label="${t('remove')}" style="position:absolute;top:4px;inset-inline-end:4px;width:34px;height:34px;border:0;border-radius:50%;background:#c8102e;color:#fff;font-size:18px">✕</button><small style="display:block;line-height:1.2;margin-top:2px">${esc(i.name)}</small></div>`).join('');
         if (!off) modal(`<h2>👁 ${t('photos_review')}</h2><p class="muted">${t('photos_review_info')}</p><div id="prev" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${tiles}</div><div class="row" id="pmore"></div><div class="row"><button class="btn" data-act="closem">${t('cancel')}</button></div>`, true);
         else $('#prev').insertAdjacentHTML('beforeend', tiles);
-        $('#pmore').innerHTML = r.items.length === 60 ? `<button class="btn" data-act="photoreview" data-off="${off + 60}">${t('more')}</button>` : '';
+        W('#pmore').innerHTML = r.items.length === 60 ? `<button class="btn" data-act="photoreview" data-off="${off + 60}">${t('more')}</button>` : '';
         if (!r.items.length && !off) $('#prev').innerHTML = `<p>${t('photos_none')}</p>`;
       } catch (err) { fail(err); }
     },

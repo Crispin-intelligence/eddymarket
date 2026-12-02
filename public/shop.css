@@ -114,7 +114,7 @@ html{-webkit-tap-highlight-color:transparent}
 button,a,.card,label{touch-action:manipulation}
 button,.card,.cartbar{transition:transform .12s ease,box-shadow .18s ease,background-color .18s ease}
 button:active,.card:active,.cartbar:active{transform:scale(.97)}
-#main>*{animation:viewin .28s cubic-bezier(.2,.8,.2,1) both}
+#main>*{animation:viewin .28s cubic-bezier(.2,.8,.2,1) backwards}
 @keyframes viewin{from{opacity:0;transform:translateY(10px)}}
 .card .pic img,.pbig img,.ln .th img{animation:imgin .35s ease both}
 @keyframes imgin{from{opacity:0}}
@@ -153,3 +153,9 @@ button:active,.card:active,.cartbar:active{transform:scale(.97)}
 .conf i{position:absolute;top:-14px;left:var(--x);width:9px;height:14px;background:var(--c);border-radius:2px;animation:fall 2.2s var(--d) ease-in forwards}
 @keyframes fall{to{transform:translateY(105vh) rotate(var(--r));opacity:.9}}
 @media (prefers-reduced-motion:reduce){.wheelmini,.trk .now i,#cc.bump{animation:none}}
+
+/* ===== v3: no entrance replay on live refresh, cheaper rendering ===== */
+#main.poll>*{animation:none}
+.card .pic img,.pbig img,.ln .th img{animation:none}
+.card{content-visibility:auto;contain-intrinsic-size:auto 220px}
+@media (hover:none){.card:hover{transform:none}}

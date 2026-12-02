@@ -198,21 +198,29 @@
   let fresh = '';
   const path = () => (location.hash || '#/').slice(1) || '/';
   let timer = 0;
+  let rseq = 0;
+  // Live pages (orders / done) refresh quietly: only touch the DOM when something actually changed, and never replay the entrance animation.
+  async function poll(fn) {
+    const m = $('#main'); if (!m || document.hidden) return;
+    try { const h = await fn(); if (h !== m.dataset.h && !m.contains(document.activeElement)) { m.classList.add('poll'); m.innerHTML = h; m.dataset.h = h; } } catch { /* keep what is on screen */ }
+  }
   async function route() {
-    clearInterval(timer); const p = path(); const main = $('#main'); chrome(p); window.scrollTo(0, 0);
+    clearInterval(timer); const my = ++rseq, p = path(); const main = $('#main'); chrome(p); window.scrollTo(0, 0);
     try {
-      let m;
-      if (p === '/') main.innerHTML = await vHome();
-      else if (p === '/cats') main.innerHTML = await vCats();
-      else if ((m = p.match(/^\/c\/(.+)$/))) main.innerHTML = await vList({ category: decodeURIComponent(m[1]) }, catName(decodeURIComponent(m[1])));
-      else if ((m = p.match(/^\/s\/(.+)$/))) main.innerHTML = await vList({ q: decodeURIComponent(m[1]) }, '“' + decodeURIComponent(m[1]) + '”');
-      else if ((m = p.match(/^\/i\/(\d+)$/))) main.innerHTML = await vItem(+m[1]);
-      else if (p === '/saved') main.innerHTML = await vSaved();
-      else if (p === '/orders') { main.innerHTML = await vOrders(); timer = setInterval(async () => { if (path() === '/orders') $('#main').innerHTML = await vOrders().catch(() => $('#main').innerHTML); }, 8000); }
-      else if (p === '/cart') main.innerHTML = vCart();
-      else if ((m = p.match(/^\/done\/([A-Z0-9]{6})$/))) { main.innerHTML = await vDone(m[1]); timer = setInterval(async () => { if (path().startsWith('/done')) $('#main').innerHTML = await vDone(m[1]).catch(() => $('#main').innerHTML); }, 8000); }
-      else main.innerHTML = await vHome();
-    } catch (e) { main.innerHTML = empty('📡', 'Connection problem', esc(e.message)); }
+      let m, html;
+      if (p === '/') html = await vHome();
+      else if (p === '/cats') html = await vCats();
+      else if ((m = p.match(/^\/c\/(.+)$/))) html = await vList({ category: decodeURIComponent(m[1]) }, catName(decodeURIComponent(m[1])));
+      else if ((m = p.match(/^\/s\/(.+)$/))) html = await vList({ q: decodeURIComponent(m[1]) }, '“' + decodeURIComponent(m[1]) + '”');
+      else if ((m = p.match(/^\/i\/(\d+)$/))) html = await vItem(+m[1]);
+      else if (p === '/saved') html = await vSaved();
+      else if (p === '/orders') { html = await vOrders(); if (my === rseq) timer = setInterval(() => { if (path() === '/orders') poll(vOrders); }, 8000); }
+      else if (p === '/cart') html = vCart();
+      else if ((m = p.match(/^\/done\/([A-Z0-9]{6})$/))) { const code = m[1]; html = await vDone(code); if (my === rseq) timer = setInterval(() => { if (path().startsWith('/done')) poll(() => vDone(code)); }, 8000); }
+      else html = await vHome();
+      if (my !== rseq) { clearInterval(timer); return; } // a newer navigation won the race: don't paint stale content over it
+      main.classList.remove('poll'); main.innerHTML = html; main.dataset.h = html;
+    } catch (e) { if (my === rseq) main.innerHTML = empty('📡', 'Connection problem', esc(e.message)); }
     if (!p.startsWith('/s/') && $('#q') && document.activeElement !== $('#q')) $('#q').value = '';
   }
 
